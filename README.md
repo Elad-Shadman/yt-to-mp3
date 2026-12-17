@@ -79,7 +79,7 @@ Exit codes: `0` means success, `1` means some links failed, `2` means bad input,
 
 ## Run from source
 
-This needs Python 3.10 or newer. Double-click `run.bat`. On first run it creates `.venv` and installs the dependencies.
+This needs Python 3.11 or newer (the current yt-dlp requires it). Double-click `run.bat`. On first run it creates `.venv` and installs the dependencies.
 
 ## Development
 
@@ -88,6 +88,26 @@ This needs Python 3.10 or newer. Double-click `run.bat`. On first run it creates
 .venv\Scripts\python.exe -m unittest discover -s tests -v
 .\build.ps1                                        # builds dist\YT to MP3.exe and dist\yt2mp3-cli.exe
 ```
+
+### Dependencies and lockfiles
+
+- `requirements.txt` and `requirements-build.txt` list the minimum versions. `setup.bat` and `build.ps1` install from these, so you always get the newest yt-dlp, which matters because YouTube changes often.
+- `requirements.lock` and `requirements-build.lock` pin exact versions with hashes. CI installs from `requirements.lock`, so a test run is reproducible. To install the exact pinned set yourself:
+
+  ```powershell
+  .venv\Scripts\python.exe -m pip install --require-hashes -r requirements.lock
+  ```
+
+- After changing a `requirements*.txt` file, or to pick up a new yt-dlp, regenerate the lockfiles with [uv](https://docs.astral.sh/uv/):
+
+  ```powershell
+  uv pip compile requirements.txt --generate-hashes --universal --python-version 3.11 -o requirements.lock
+  uv pip compile requirements-build.txt --generate-hashes --universal --python-version 3.11 -o requirements-build.lock
+  ```
+
+### Continuous integration
+
+`.github/workflows/ci.yml` runs the unit tests on every push to `main` and on every pull request, on Windows and Ubuntu with Python 3.11 and 3.13. The tests need no network access and don't download anything from YouTube.
 
 Project layout:
 
