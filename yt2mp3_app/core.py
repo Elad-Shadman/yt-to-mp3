@@ -59,6 +59,7 @@ class ConversionOptions:
     embed_thumbnail: bool = True
     embed_metadata: bool = True
     skip_existing: bool = True
+    identify_songs: bool = True
 
     def __post_init__(self) -> None:
         self.output_dir = Path(self.output_dir).expanduser()
@@ -266,10 +267,14 @@ def link_kind(url: str, *, allow_playlist: bool = False) -> str:
 
 
 def output_template(is_playlist: bool) -> str:
-    """Filename template passed to yt-dlp."""
+    """Filename template passed to yt-dlp.
+
+    ``yt2mp3_name`` is set by song identification ("Artist - Title"); without
+    it the YouTube title is used.
+    """
     if is_playlist:
-        return "%(playlist_index)02d - %(title)s.%(ext)s"
-    return "%(title)s.%(ext)s"
+        return "%(playlist_index)02d - %(yt2mp3_name,title)s.%(ext)s"
+    return "%(yt2mp3_name,title)s.%(ext)s"
 
 
 def validate_links(text: str, *, allow_playlist: bool = False) -> tuple[list[str], list[str]]:
@@ -355,6 +360,27 @@ def expected_audio_path(prepared_filename: str, extension: str = ".mp3") -> Path
     container such as webm; either way the final file ends in ``extension``.
     """
     return Path(prepared_filename).with_suffix(extension)
+
+
+def _make_callback_pp() -> type:
+    from yt_dlp.postprocessor.common import PostProcessor
+
+    class CallbackPP(PostProcessor):
+        """Runs a function on each video's info before it is downloaded."""
+
+        def __init__(self, downloader: Any, callback: Callable[[dict[str, Any]], None]) -> None:
+            super().__init__(downloader)
+            self._callback = callback
+
+        def run(self, info: dict[str, Any]) -> tuple[list[str], dict[str, Any]]:
+            self._callback(info)
+            return [], info
+
+    return CallbackPP
+
+
+def _CallbackPP(downloader: Any, callback: Callable[[dict[str, Any]], None]) -> Any:
+    return _make_callback_pp()(downloader, callback)
 
 
 def convert_url(
@@ -532,6 +558,83 @@ def convert_url(
                         )
                     break
 
+    identified: dict[str, dict[str, Any]] = {}
+    lookup_state = {"warned": False}
+
+    def identify_song(info: dict[str, Any]) -> None:
+        """Fill in the real song name, tags and album cover before download."""
+        from .identify import LookupUnavailable, cover_exists, identify, parse_title
+
+        video_id = str(info.get("id") or info.get("webpage_url") or "")
+        if video_id in identified:
+            info.update(identified[video_id])
+            return
+        raw_title = str(info.get("title") or "")
+        uploader = info.get("artist") or info.get("uploader") or info.get("channel")
+        duration = info.get("duration")
+        match = None
+        reachable = True
+        try:
+            guess, match = identify(raw_title, uploader, duration)
+        except LookupUnavailable as exc:
+            guess = parse_title(raw_title, uploader)
+            reachable = False
+            if not exc.cooldown and not lookup_state["warned"]:
+                lookup_state["warned"] = True
+                emit(
+                    "log",
+                    level="warning",
+                    message=f"Song lookup unavailable: {exc}. Using cleaned-up YouTube titles.",
+                )
+        except Exception:
+            guess = parse_title(raw_title, uploader)
+            reachable = False
+
+        updates: dict[str, Any] = {
+            # Drop YouTube's description and tag list from the file's tags.
+            "meta_genre": "",
+            "meta_description": "",
+            "meta_synopsis": "",
+        }
+        if match is not None:
+            updates.update(
+                {
+                    "track": match.title,
+                    "artist": match.artist,
+                    "album": match.album,
+                    "album_artist": match.album_artist,
+                    "track_number": match.track_number,
+                    "yt2mp3_name": match.display_name,
+                }
+            )
+            if match.year:
+                updates["release_year"] = int(match.year)
+                updates["meta_date"] = match.year
+            if embed_cover and match.cover_url and cover_exists(match.cover_url):
+                # Tried first; YouTube's own thumbnails stay as the fallback.
+                updates["thumbnails"] = list(info.get("thumbnails") or []) + [
+                    {"id": "album_cover", "url": match.cover_url, "ext": "jpg"}
+                ]
+            emit(
+                "identified",
+                title=match.title,
+                artist=match.artist,
+                album=match.album,
+                year=match.year,
+                cover=bool(updates.get("thumbnails")),
+            )
+        else:
+            updates.update(
+                {
+                    "track": guess.title,
+                    "artist": guess.artist or guess.uploader_artist or uploader,
+                    "yt2mp3_name": guess.display_name,
+                }
+            )
+            emit("not_identified", name=guess.display_name, reachable=reachable)
+        identified[video_id] = updates
+        info.update(updates)
+
     template = output_template(kind == "playlist")
     extract_audio: dict[str, Any] = {
         "key": "FFmpegExtractAudio",
@@ -596,6 +699,8 @@ def convert_url(
     try:
         with yt_dlp.YoutubeDL(ydl_opts) as ydl:
             ydl_ref["ydl"] = ydl
+            if options.identify_songs:
+                ydl.add_post_processor(_CallbackPP(ydl, identify_song), when="pre_process")
             ydl.extract_info(clean_url, download=True)
     except _CancelRequested:
         pass

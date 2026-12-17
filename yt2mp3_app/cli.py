@@ -79,6 +79,11 @@ def build_parser() -> argparse.ArgumentParser:
         "--no-metadata", action="store_true", help="don't embed title/artist metadata"
     )
     parser.add_argument(
+        "--no-identify",
+        action="store_true",
+        help="keep YouTube's title and tags instead of looking the song up on MusicBrainz",
+    )
+    parser.add_argument(
         "--overwrite",
         action="store_true",
         help="re-download songs even when the file is already in the output folder",
@@ -143,6 +148,7 @@ def run_cli(
             embed_thumbnail=not args.no_thumbnail,
             embed_metadata=not args.no_metadata,
             skip_existing=not args.overwrite,
+            identify_songs=not args.no_identify,
         )
     except ValueError as exc:
         print(f"Error: {exc}", file=err)
@@ -179,6 +185,12 @@ def run_cli(
             if stage == "converting":
                 detail = f" ({options.bitrate} kbps)" if fmt == "MP3" else ""
                 write(f"  Converting to {fmt}{detail}...")
+        elif kind == "identified":
+            extra = ", ".join(str(v) for v in (event.get("album"), event.get("year")) if v)
+            write(f"  Identified: {event.get('artist')} - {event.get('title')}" + (f" ({extra})" if extra else ""))
+        elif kind == "not_identified":
+            reason = "Not found on MusicBrainz" if event.get("reachable", True) else "Lookup skipped"
+            write(f"  {reason}, saving as: {event.get('name')}")
         elif kind == "skipped":
             write(f"  Skipped (already saved): {event.get('path')}")
         elif kind == "file_done":

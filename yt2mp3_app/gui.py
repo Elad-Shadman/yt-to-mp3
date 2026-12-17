@@ -163,8 +163,8 @@ class MP3App:
     def _configure_window(self) -> None:
         self.root.title(f"{APP_NAME} — YouTube to MP3 / WAV")
         self.root.configure(bg=BG)
-        self.root.minsize(780, 650)
-        width, height = 880, 710
+        self.root.minsize(780, 680)
+        width, height = 880, 740
         try:
             screen_w = self.root.winfo_screenwidth()
             screen_h = self.root.winfo_screenheight()
@@ -429,6 +429,23 @@ class MP3App:
             cursor="hand2",
         )
         self.skip_check.grid(row=3, column=0, columnspan=2, sticky="w", pady=(4, 0))
+
+        self.identify_var = tk.BooleanVar(value=bool(self.settings.get("identify_songs", True)))
+        self.identify_check = tk.Checkbutton(
+            inner,
+            text="Find the exact song name, artist, album and cover (looks the title up on MusicBrainz)",
+            variable=self.identify_var,
+            font=_font(9),
+            fg=MUTED,
+            bg=CARD,
+            activebackground=CARD,
+            activeforeground=INK,
+            selectcolor=CARD,
+            highlightthickness=0,
+            bd=0,
+            cursor="hand2",
+        )
+        self.identify_check.grid(row=4, column=0, columnspan=2, sticky="w", pady=(4, 0))
 
     def _build_actions(self, parent: tk.Frame) -> None:
         row = tk.Frame(parent, bg=BG)
@@ -817,6 +834,7 @@ class MP3App:
         self.quality_combo.configure(state="disabled" if running else "readonly")
         self.playlist_check.configure(state=normal_or_disabled)
         self.skip_check.configure(state=normal_or_disabled)
+        self.identify_check.configure(state=normal_or_disabled)
 
         for button in (self.paste_btn, self.clear_btn, self.browse_btn):
             button.configure(state=normal_or_disabled)
@@ -891,6 +909,7 @@ class MP3App:
             audio_format=audio_format,
             include_playlist=allow_playlist,
             skip_existing=bool(self.skip_var.get()),
+            identify_songs=bool(self.identify_var.get()),
         )
         self._output_dir = output_dir
         self.folder_var.set(str(output_dir))
@@ -901,6 +920,7 @@ class MP3App:
                 "format": audio_format,
                 "include_playlist": allow_playlist,
                 "skip_existing": bool(self.skip_var.get()),
+                "identify_songs": bool(self.identify_var.get()),
             }
         )
 
@@ -1019,6 +1039,17 @@ class MP3App:
                 self.status_var.set("Adding title and artist info…")
             elif stage == "thumbnail":
                 self.status_var.set("Embedding cover art…")
+        elif kind == "identified":
+            extra = ", ".join(str(v) for v in (event.get("album"), event.get("year")) if v)
+            self._log(
+                f"Identified  •  {event.get('artist')} – {event.get('title')}"
+                + (f"  ({extra})" if extra else ""),
+                "info",
+            )
+            self.status_var.set(f"Found  •  {_shorten(str(event.get('artist')) + ' – ' + str(event.get('title')))}")
+        elif kind == "not_identified":
+            reason = "Not found on MusicBrainz" if event.get("reachable", True) else "Lookup skipped"
+            self._log(f"{reason}  •  saving as {event.get('name')}", "muted")
         elif kind == "skipped":
             path = Path(str(event.get("path") or ""))
             self._log(f"Already saved  •  {path.name}", "muted")
@@ -1199,6 +1230,7 @@ class MP3App:
                         "format": _format_from_label(self.quality_var.get()),
                         "include_playlist": bool(self.playlist_var.get()),
                         "skip_existing": bool(self.skip_var.get()),
+                        "identify_songs": bool(self.identify_var.get()),
                     }
                 )
                 _save_settings(settings)

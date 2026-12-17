@@ -145,8 +145,10 @@ class OptionsTests(unittest.TestCase):
             ConversionOptions(Path("x"), 999)
 
     def test_output_template(self) -> None:
-        self.assertEqual(output_template(False), "%(title)s.%(ext)s")
-        self.assertEqual(output_template(True), "%(playlist_index)02d - %(title)s.%(ext)s")
+        self.assertEqual(output_template(False), "%(yt2mp3_name,title)s.%(ext)s")
+        self.assertEqual(
+            output_template(True), "%(playlist_index)02d - %(yt2mp3_name,title)s.%(ext)s"
+        )
 
     def test_bundled_runtime_exists(self) -> None:
         self.assertTrue(resource_path("vendor", "qjs.exe").is_file())
