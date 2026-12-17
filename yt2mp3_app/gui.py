@@ -392,7 +392,7 @@ class MP3App:
             state="readonly",
             style="Quality.TCombobox",
             font=_font(10),
-            width=28,
+            width=31,
         )
         self.quality_combo.grid(row=1, column=1, sticky="ew", padx=(16, 0), pady=(6, 0))
 

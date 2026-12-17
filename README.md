@@ -1,15 +1,44 @@
 # YT to MP3
 
-A small Windows app (desktop GUI and command line) that turns YouTube videos, Shorts, playlists and channels into MP3 files (with title, artist and cover art) or lossless WAV files. It's built on [yt-dlp](https://github.com/yt-dlp/yt-dlp) and FFmpeg, and both ship with the app, so there's nothing extra to install.
+Convert YouTube videos, Shorts and playlists into **MP3** or **WAV** files, with one click, on Windows.
 
-## Quick start
+![YT to MP3 screenshot](docs/screenshot.png)
 
-| You have | Do this |
-| --- | --- |
-| `YT to MP3.exe` | Double-click it. |
-| The source code | Double-click `run.bat`. On first run it creates `.venv` and installs the dependencies. You need Python 3.10 or newer. |
+## Install (1 minute, nothing else needed)
 
-Paste one or more links, pick a format and quality (MP3 at 128–320 kbps, or WAV) and press **Convert**. You can also press **Ctrl+Enter**.
+1. **[Download YT-to-MP3.exe](https://github.com/Elad-Shadman/yt-to-mp3/releases/latest/download/YT-to-MP3.exe)** (about 60 MB).
+2. Move it somewhere handy, such as your Desktop, and **double-click it**.
+3. Windows will probably show a blue **"Windows protected your PC"** box. That's because the app is new and isn't code-signed, not because something is wrong. Click **More info**, then **Run anyway**. You only have to do this once.
+
+The first launch can take about 10 seconds. After that it opens faster.
+
+You don't need to install Python, FFmpeg or anything else, because everything is inside the one file. It works on Windows 10 and 11.
+
+## How to use it
+
+1. Copy a YouTube link (from the address bar, or Share → Copy link).
+2. In the app, press **Paste**, or click the box and press **Ctrl+V**. You can paste several links, one per line.
+3. Pick **MP3** (choose a quality) or **WAV**, and press **Convert**.
+
+Your songs are saved to **Music → YouTube MP3**. Press **Open folder** to see them, or **Browse…** to choose a different folder.
+
+To uninstall, delete `YT-to-MP3.exe`. Your settings are in `%APPDATA%\YT2MP3`, and you can delete that folder too.
+
+<div dir="rtl">
+
+## התקנה בעברית
+
+1. **[להורדת YT-to-MP3.exe](https://github.com/Elad-Shadman/yt-to-mp3/releases/latest/download/YT-to-MP3.exe)** (כ-60MB).
+2. שמים את הקובץ איפה שנוח, למשל בשולחן העבודה, ו**לוחצים עליו פעמיים**.
+3. אם Windows מציג חלון כחול **"Windows protected your PC"**, לוחצים **More info** ואז **Run anyway**. זה קורה כי האפליקציה חדשה ולא חתומה, לא כי יש בה בעיה, וצריך לעשות את זה רק פעם אחת.
+
+אין צורך להתקין שום דבר נוסף. מעתיקים קישור מיוטיוב, לוחצים **Paste**, בוחרים MP3 או WAV ולוחצים **Convert**. השירים נשמרים בתיקייה **Music ← YouTube MP3**.
+
+</div>
+
+## Command-line version
+
+There's also [`yt2mp3-cli.exe`](https://github.com/Elad-Shadman/yt-to-mp3/releases/latest/download/yt2mp3-cli.exe) for scripts and terminals. See [Command line](#command-line) below.
 
 ### Desktop app features
 
@@ -19,6 +48,7 @@ Paste one or more links, pick a format and quality (MP3 at 128–320 kbps, or WA
 - **Full playlists and channels.** Turn this option on to download every video behind a playlist, `@handle`, or `/channel/` link.
 - The taskbar button flashes when a long batch finishes while the app is in the background.
 - The app remembers your folder, quality and options in `%APPDATA%\YT2MP3\settings.json`.
+- Shortcuts work in any keyboard layout: Ctrl+V/C/X/A/Z, and Ctrl+Enter to start. Right-click the boxes for an edit menu.
 
 ## Command line
 
@@ -38,6 +68,10 @@ run.bat --cli URL [URL ...] [options]      (from source)
 | `--no-thumbnail` / `--no-metadata` | Don't embed cover art, or don't embed tags. |
 
 Exit codes: `0` means success, `1` means some links failed, `2` means bad input, and `130` means cancelled.
+
+## Run from source
+
+This needs Python 3.10 or newer. Double-click `run.bat`. On first run it creates `.venv` and installs the dependencies.
 
 ## Development
 
