@@ -1,0 +1,15 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+
+# PyInstaller output (rebuilt by build.ps1)
+build/
+dist/
+*.spec
+/YT to MP3.exe
+
+# Local test scratch (downloaded audio, screenshots)
+.cache/
+*.mp3
+*.wav
