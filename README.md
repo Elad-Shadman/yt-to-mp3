@@ -22,6 +22,8 @@ You don't need to install Python, FFmpeg or anything else, because everything is
 
 Your songs are saved to **Music → YouTube MP3**. Press **Open folder** to see them, or **Browse…** to choose a different folder.
 
+**Updates are automatic.** Once a day the app checks for a new version. When there is one, a notice appears at the top: press **Update now**, and the app downloads the new version, checks it, and restarts. You can also press **Check for updates** at any time.
+
 To uninstall, delete `YT-to-MP3.exe`. Your settings are in `%APPDATA%\YT2MP3`, and you can delete that folder too.
 
 <div dir="rtl">
@@ -35,6 +37,8 @@ To uninstall, delete `YT-to-MP3.exe`. Your settings are in `%APPDATA%\YT2MP3`, a
 אין צורך להתקין שום דבר נוסף. מעתיקים קישור מיוטיוב, לוחצים **Paste**, בוחרים MP3 או WAV ולוחצים **Convert**. השירים נשמרים בתיקייה **Music ← YouTube MP3**.
 
 האפליקציה מזהה את השיר לפי הכותרת ושומרת אותו בשם האמיתי שלו, עם האמן, האלבום, השנה ועטיפת האלבום הנכונים.
+
+**עדכונים:** פעם ביום האפליקציה בודקת אם יש גרסה חדשה. כשיש, מופיעה הודעה בראש החלון. לוחצים **Update now**, והאפליקציה מתעדכנת ונפתחת מחדש לבד.
 
 </div>
 
@@ -91,6 +95,7 @@ Project layout:
 - `yt2mp3_app/gui.py`: the Tkinter desktop app.
 - `yt2mp3_app/cli.py`: the command-line interface.
 - `yt2mp3_app/identify.py`: title cleanup and the MusicBrainz lookup.
+- `yt2mp3_app/updater.py`: update check and self-update. It checks the download against the release's `SHA256SUMS.txt`, then swaps the exe and restarts. Each release must include `YT-to-MP3.exe` and `SHA256SUMS.txt`.
 - `vendor/qjs.exe`: the QuickJS runtime that yt-dlp uses to solve YouTube's player challenges.
 
 If downloads suddenly start failing, YouTube has usually changed something. Update yt-dlp with `.venv\Scripts\python.exe -m pip install -U yt-dlp yt-dlp-ejs`, then rebuild.

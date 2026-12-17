@@ -6,12 +6,15 @@ import json
 import os
 import queue
 import threading
+import time
+import webbrowser
 import tkinter as tk
 from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
 from typing import Any
 
 from . import APP_NAME, __version__
+from . import updater
 from .core import (
     BITRATES,
     DEFAULT_BITRATE,
@@ -36,6 +39,10 @@ ACCENT_DISABLED = "#f3b3c2"
 SOFT_BG = "#f3f4f6"
 SOFT_HOVER = "#e5e7eb"
 LOG_BG = "#111827"
+UPDATE_BG = "#eef2ff"
+UPDATE_BORDER = "#c7d2fe"
+UPDATE_INK = "#3730a3"
+UPDATE_CHECK_INTERVAL = 20 * 3600  # automatic check at most about once a day
 LOG_BORDER = "#1f2937"
 
 LINK_PLACEHOLDER = (
@@ -151,7 +158,14 @@ class MP3App:
         self._build_ui()
         self._bind_shortcuts()
         self._refresh_placeholder()
+        self._ui_queue: queue.Queue[dict[str, Any]] = queue.Queue()
+        self._update_info: updater.ReleaseInfo | None = None
+        self._update_busy = False
+        self._pending_update_file: Path | None = None
         self._poll_job = self.root.after(60, self._poll_queue)
+        self._after_update_cleanup()
+        if self.settings.get("check_updates", True):
+            self.root.after(1500, lambda: self._check_updates(manual=False))
 
     # ------------------------------------------------------------------ setup
     def _initial_output_dir(self) -> Path:
@@ -231,6 +245,7 @@ class MP3App:
         outer.pack(fill="both", expand=True, padx=26, pady=(18, 18))
 
         self._build_header(outer)
+        self._build_update_bar(outer)
         self._build_links_card(outer)
         self._build_options_card(outer)
         self._build_actions(outer)
@@ -242,6 +257,7 @@ class MP3App:
     def _build_header(self, parent: tk.Frame) -> None:
         header = tk.Frame(parent, bg=BG)
         header.pack(fill="x", pady=(0, 14))
+        self._header = header
 
         left = tk.Frame(header, bg=BG)
         left.pack(side="left", fill="x", expand=True)
@@ -270,6 +286,35 @@ class MP3App:
             pady=6,
         )
         badge.pack(side="right", anchor="e", pady=(8, 0))
+
+    def _build_update_bar(self, parent: tk.Frame) -> None:
+        """Notice shown when a newer version is available (hidden by default)."""
+        bar = tk.Frame(parent, bg=UPDATE_BG, highlightbackground=UPDATE_BORDER, highlightthickness=1)
+        self.update_bar = bar
+        self.update_text = tk.StringVar(value="")
+        tk.Label(
+            bar, textvariable=self.update_text, font=_font(10, "bold"), fg=UPDATE_INK,
+            bg=UPDATE_BG, anchor="w", justify="left",
+        ).pack(side="left", fill="x", expand=True, padx=(14, 8), pady=9)
+
+        def bar_button(text: str, command: Any, primary: bool = False) -> tk.Button:
+            normal, hover = ("#4f46e5", "#4338ca") if primary else (UPDATE_BG, "#e0e7ff")
+            btn = tk.Button(
+                bar, text=text, command=command, font=_font(9, "bold"),
+                fg="#ffffff" if primary else UPDATE_INK, bg=normal,
+                activeforeground="#ffffff" if primary else UPDATE_INK, activebackground=hover,
+                disabledforeground="#a5b4fc", relief="flat", bd=0, highlightthickness=0,
+                padx=12, pady=4, cursor="hand2",
+            )
+            self._bind_hover(btn, normal, hover)
+            return btn
+
+        self.update_later_btn = bar_button("Later", self._update_later)
+        self.update_later_btn.pack(side="right", padx=(0, 10), pady=6)
+        self.update_notes_btn = bar_button("What's new", self._open_release_page)
+        self.update_notes_btn.pack(side="right", padx=(0, 4), pady=6)
+        self.update_now_btn = bar_button("Update now", self._update_now, primary=True)
+        self.update_now_btn.pack(side="right", padx=(0, 4), pady=6)
 
     def _build_links_card(self, parent: tk.Frame) -> None:
         card = tk.Frame(
@@ -530,9 +575,19 @@ class MP3App:
         tk.Label(header, text="ACTIVITY", font=_font(8, "bold"), fg="#9ca3af", bg=LOG_BG).pack(
             side="left"
         )
+        self.check_updates_link = tk.Label(
+            header,
+            text="Check for updates",
+            font=_font(8, "underline"),
+            fg="#93c5fd",
+            bg=LOG_BG,
+            cursor="hand2",
+        )
+        self.check_updates_link.pack(side="right")
+        self.check_updates_link.bind("<Button-1>", lambda _e: self._check_updates(manual=True))
         tk.Label(
             header,
-            text=f"v{__version__}  •  yt-dlp + FFmpeg",
+            text=f"v{__version__}  •  yt-dlp + FFmpeg  •  ",
             font=_font(8),
             fg="#6b7280",
             bg=LOG_BG,
@@ -913,16 +968,7 @@ class MP3App:
         )
         self._output_dir = output_dir
         self.folder_var.set(str(output_dir))
-        _save_settings(
-            {
-                "output_dir": str(output_dir),
-                "bitrate": bitrate,
-                "format": audio_format,
-                "include_playlist": allow_playlist,
-                "skip_existing": bool(self.skip_var.get()),
-                "identify_songs": bool(self.identify_var.get()),
-            }
-        )
+        self._persist_settings(output_dir=str(output_dir))
 
         self._drain_queue()
         self._cancel_event = threading.Event()
@@ -993,6 +1039,12 @@ class MP3App:
                 except queue.Empty:
                     break
                 self._handle_event(event)
+            while True:
+                try:
+                    ui_event = self._ui_queue.get_nowait()
+                except queue.Empty:
+                    break
+                self._handle_ui_event(ui_event)
         finally:
             try:
                 self._poll_job = self.root.after(60, self._poll_queue)
@@ -1210,6 +1262,189 @@ class MP3App:
         self._log("Cancellation requested. Waiting for the current step to stop…", "warning")
 
     # ------------------------------------------------------------------ close
+    def _persist_settings(self, **extra: Any) -> None:
+        """Save the current choices, keeping other keys (e.g. update state)."""
+        raw = self.folder_var.get().strip().strip('"')
+        label = self.quality_var.get()
+        values: dict[str, Any] = {
+            "bitrate": _bitrate_from_label(label),
+            "format": _format_from_label(label),
+            "include_playlist": bool(self.playlist_var.get()),
+            "skip_existing": bool(self.skip_var.get()),
+            "identify_songs": bool(self.identify_var.get()),
+        }
+        if raw:
+            values["output_dir"] = raw
+        values.update(extra)
+        self.settings.update(values)
+        _save_settings(self.settings)
+
+    # --------------------------------------------------------------- updates
+    def _after_update_cleanup(self) -> None:
+        updated_from = self.settings.pop("updating_from", None)
+        if updater.cleanup_after_update() or updated_from:
+            self._log(f"Updated to version {__version__}.", "success")
+            _save_settings(self.settings)
+        # The previous version may still be closing; try once more shortly.
+        self.root.after(8000, updater.cleanup_after_update)
+
+    def _check_updates(self, manual: bool) -> None:
+        if self._update_busy:
+            return
+        if not manual:
+            last = float(self.settings.get("last_update_check", 0) or 0)
+            if time.time() - last < UPDATE_CHECK_INTERVAL:
+                return
+        self._update_busy = True
+        if manual:
+            self.check_updates_link.configure(text="Checking…")
+
+        def work() -> None:
+            try:
+                info = updater.check_for_update()
+                self._ui_queue.put({"type": "update_checked", "info": info, "manual": manual})
+            except updater.UpdateError as exc:
+                self._ui_queue.put({"type": "update_check_failed", "error": str(exc), "manual": manual})
+            except Exception as exc:
+                self._ui_queue.put({"type": "update_check_failed", "error": str(exc), "manual": manual})
+
+        threading.Thread(target=work, daemon=True, name="yt2mp3-update-check").start()
+
+    def _show_update_bar(self, text: str, *, now: bool = True, notes: bool = True, later: bool = True,
+                         now_text: str = "Update now", later_text: str = "Later") -> None:
+        self.update_text.set(text)
+        for btn, show in ((self.update_now_btn, now), (self.update_notes_btn, notes), (self.update_later_btn, later)):
+            if show:
+                btn.configure(state="normal")
+                if not btn.winfo_ismapped():
+                    btn.pack(side="right", padx=(0, 10 if btn is self.update_later_btn else 4), pady=6,
+                             before=self._first_visible_bar_button(btn))
+            else:
+                btn.pack_forget()
+        self.update_now_btn.configure(text=now_text)
+        self.update_later_btn.configure(text=later_text)
+        if not self.update_bar.winfo_ismapped():
+            self.update_bar.pack(fill="x", pady=(0, 12), after=self._header)
+
+    def _first_visible_bar_button(self, btn: tk.Button) -> Any:
+        # Keep the order Update now | What's new | Later (packed right to left).
+        order = [self.update_later_btn, self.update_notes_btn, self.update_now_btn]
+        for later in order[order.index(btn) + 1:]:
+            if later.winfo_manager():
+                return later
+        return None
+
+    def _hide_update_bar(self) -> None:
+        self.update_bar.pack_forget()
+
+    def _handle_ui_event(self, event: dict[str, Any]) -> None:
+        kind = event.get("type")
+        manual = bool(event.get("manual"))
+        if kind == "update_checked":
+            self._update_busy = False
+            self.check_updates_link.configure(text="Check for updates")
+            self._persist_settings(last_update_check=time.time())
+            info: updater.ReleaseInfo | None = event.get("info")
+            if info is None:
+                if manual:
+                    self._show_update_bar(f"You're up to date (version {__version__}).",
+                                          now=False, notes=False, later_text="OK")
+                return
+            if not manual and self.settings.get("skip_version") == info.version:
+                return
+            self._update_info = info
+            self._show_update_bar(
+                f"Version {info.version} is available (you have {__version__}).",
+                now_text="Update now" if updater.can_self_update() else "Download",
+            )
+        elif kind == "update_check_failed":
+            self._update_busy = False
+            self.check_updates_link.configure(text="Check for updates")
+            if manual:
+                self._show_update_bar(str(event.get("error")), now=False, later_text="OK")
+        elif kind == "update_progress":
+            percent = event.get("percent")
+            label = f"{percent:.0f}%" if percent is not None else "…"
+            version = self._update_info.version if self._update_info else ""
+            self.update_text.set(f"Downloading version {version}  •  {label}")
+        elif kind == "update_downloaded":
+            self._install_update(event["path"])
+        elif kind == "update_failed":
+            self._update_busy = False
+            self._show_update_bar(f"Update failed: {event.get('error')}", now_text="Try again")
+            self._log(f"Update failed  •  {event.get('error')}", "error")
+
+    def _open_release_page(self) -> None:
+        url = self._update_info.page_url if self._update_info else updater.RELEASES_PAGE
+        webbrowser.open(url)
+
+    def _update_later(self) -> None:
+        if self._update_info is not None and self.update_later_btn.cget("text") == "Later":
+            # Don't bring this version up again; a newer one will still show.
+            self._persist_settings(skip_version=self._update_info.version)
+        self._hide_update_bar()
+
+    def _update_now(self) -> None:
+        info = self._update_info
+        if info is None or self._update_busy:
+            return
+        if not updater.can_self_update():
+            self._open_release_page()
+            return
+        if self._running:
+            messagebox.showinfo(
+                "Update after converting",
+                "A conversion is running. Press Update now again when it has finished.",
+                parent=self.root,
+            )
+            return
+        if self._pending_update_file is not None and self._pending_update_file.exists():
+            self._install_update(self._pending_update_file)
+            return
+        self._update_busy = True
+        self._show_update_bar(f"Downloading version {info.version}  •  0%", now=False, notes=False, later=False)
+        target_dir = updater.current_exe().parent
+
+        def work() -> None:
+            try:
+                path = updater.download_update(
+                    info,
+                    target_dir,
+                    on_progress=lambda pct: self._ui_queue.put({"type": "update_progress", "percent": pct}),
+                )
+                self._ui_queue.put({"type": "update_downloaded", "path": path})
+            except Exception as exc:  # UpdateError, or anything unexpected
+                self._ui_queue.put({"type": "update_failed", "error": str(exc) or exc.__class__.__name__})
+
+        threading.Thread(target=work, daemon=True, name="yt2mp3-update-download").start()
+
+    def _install_update(self, path: Path) -> None:
+        self._update_busy = False
+        if self._running:
+            # A conversion started while downloading; install when it's done.
+            self._pending_update_file = Path(path)
+            self._show_update_bar("The update is ready. Press Install when the conversion finishes.",
+                                  notes=False, now_text="Install")
+            return
+        self._update_busy = True
+        self._show_update_bar("Installing the update — the app will restart…", now=False, notes=False, later=False)
+        self.root.update_idletasks()
+        try:
+            self._persist_settings(updating_from=__version__)
+            updater.install_and_restart(Path(path))
+        except (updater.UpdateError, OSError) as exc:
+            self.settings.pop("updating_from", None)
+            _save_settings(self.settings)
+            self._pending_update_file = None
+            self._ui_queue.put({"type": "update_failed", "error": str(exc)})
+            return
+        if self._poll_job is not None:
+            try:
+                self.root.after_cancel(self._poll_job)
+            except tk.TclError:
+                pass
+        self.root.destroy()
+
     def _on_close(self) -> None:
         if self._running:
             if not messagebox.askyesno(
@@ -1220,20 +1455,7 @@ class MP3App:
                 return
             self._cancel_event.set()
         try:
-            raw = self.folder_var.get().strip().strip('"')
-            if raw:
-                settings = dict(self.settings)
-                settings.update(
-                    {
-                        "output_dir": raw,
-                        "bitrate": _bitrate_from_label(self.quality_var.get()),
-                        "format": _format_from_label(self.quality_var.get()),
-                        "include_playlist": bool(self.playlist_var.get()),
-                        "skip_existing": bool(self.skip_var.get()),
-                        "identify_songs": bool(self.identify_var.get()),
-                    }
-                )
-                _save_settings(settings)
+            self._persist_settings()
         except Exception:
             pass
         if self._poll_job is not None:
