@@ -7,7 +7,7 @@ if /i "%~1"=="--quiet" set "QUIET=1"
 
 where py >nul 2>nul
 if errorlevel 1 (
-    echo Python 3.10 or newer is required.
+    echo Python 3.11 or newer is required.
     echo Install it from https://www.python.org/downloads/ and tick "Add python.exe to PATH".
     if "%QUIET%"=="0" pause
     exit /b 1
