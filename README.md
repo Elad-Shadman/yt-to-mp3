@@ -51,11 +51,12 @@ There's also [`yt2mp3-cli.exe`](https://github.com/Elad-Shadman/yt-to-mp3/releas
 - **Real song names and tags.** The YouTube title is looked up on [MusicBrainz](https://musicbrainz.org), a free music database. "Rick Astley - Never Gonna Give You Up (Official Video) (4K Remaster)" is saved as `Rick Astley - Never Gonna Give You Up.mp3`, with album *Whenever You Need Somebody*, year 1987 and the real album cover. A match is used only when the song name and artist clearly agree, and remixes or live versions are never mixed up with the original. If nothing is found, or MusicBrainz is busy, the song is saved with a cleaned-up YouTube title. You can turn this off with the last checkbox.
 - **MP3 or WAV.** WAV is uncompressed 16-bit PCM, about 10 MB per minute. Title and artist tags are kept, but WAV files can't hold cover art.
 - **Skip songs already in the folder.** This is on by default, so running a playlist again only downloads new videos.
+- **Add links while it runs.** During a run, paste more links in the box and press **Add to queue** (or Ctrl+Enter). They are downloaded after the current ones, with the same folder and quality. Links already in the run are ignored.
 - **Retry failed.** After a run with errors, this button puts only the failed links back in the box and runs them again.
 - **Full playlists and channels.** Turn this option on to download every video behind a playlist, `@handle`, or `/channel/` link.
 - The taskbar button flashes when a long batch finishes while the app is in the background.
 - The app remembers your folder, quality and options in `%APPDATA%\YT2MP3\settings.json`.
-- Shortcuts work in any keyboard layout: Ctrl+V/C/X/A/Z, and Ctrl+Enter to start. Right-click the boxes for an edit menu.
+- Shortcuts work in any keyboard layout: Ctrl+V/C/X/A/Z, and Ctrl+Enter to start (or to add links during a run). Right-click the boxes for an edit menu.
 
 ## Command line
 
