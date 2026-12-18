@@ -814,3 +814,64 @@ def convert_many(
                 pass
         results.append(convert_url(url, options, on_event, cancel_event))
     return results
+
+
+class LinkQueue:
+    """Links for one run that can grow while the run is in progress.
+
+    The GUI thread calls :meth:`add`; the worker thread calls :meth:`next`.
+    When the worker finds the queue empty it closes it, so a link can never be
+    accepted after the worker has decided to stop: :meth:`add` then returns
+    ``None`` and the caller starts a new run with those links instead.
+    """
+
+    def __init__(self, urls: Iterable[str] = ()) -> None:
+        self._lock = threading.Lock()
+        self._pending: list[str] = []
+        self._seen: set[str] = set()
+        self._started = 0
+        self._closed = False
+        self.add(urls)
+
+    def add(self, urls: Iterable[str]) -> list[str] | None:
+        """Queue links not seen in this run. Returns the ones added, or None if closed."""
+        with self._lock:
+            if self._closed:
+                return None
+            added: list[str] = []
+            for url in urls:
+                if url not in self._seen:
+                    self._seen.add(url)
+                    self._pending.append(url)
+                    added.append(url)
+            return added
+
+    def next(self) -> tuple[str, int, int] | None:
+        """Return (url, 1-based index, current total), or None and close when empty."""
+        with self._lock:
+            if not self._pending:
+                self._closed = True
+                return None
+            self._started += 1
+            return self._pending.pop(0), self._started, self._started + len(self._pending)
+
+    def close(self) -> list[str]:
+        """Stop accepting links and return the ones that never started."""
+        with self._lock:
+            self._closed = True
+            left, self._pending = self._pending, []
+            return left
+
+    @property
+    def total(self) -> int:
+        with self._lock:
+            return self._started + len(self._pending)
+
+    @property
+    def closed(self) -> bool:
+        with self._lock:
+            return self._closed
+
+    def __contains__(self, url: object) -> bool:
+        with self._lock:
+            return url in self._seen

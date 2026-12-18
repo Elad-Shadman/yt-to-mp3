@@ -20,6 +20,7 @@ from .core import (
     DEFAULT_BITRATE,
     ConversionOptions,
     ConversionResult,
+    LinkQueue,
     convert_url,
     default_output_dir,
     resource_path,
@@ -145,6 +146,9 @@ class MP3App:
         self._cancel_event = threading.Event()
         self._running = False
         self._planned_total = 0
+        self._links: LinkQueue | None = None
+        self._run_allow_playlist = False
+        self._carryover: list[str] = []
         self._results: list[ConversionResult] = []
         self._failed_urls: list[str] = []
         self._files_this_url = 0
@@ -499,7 +503,7 @@ class MP3App:
         self.convert_btn = tk.Button(
             row,
             text="Convert",
-            command=self._start_conversion,
+            command=self._on_convert_click,
             font=_font(11, "bold"),
             fg="#ffffff",
             bg=ACCENT,
@@ -747,9 +751,14 @@ class MP3App:
         return "break"
 
     def _on_ctrl_enter(self, _event: tk.Event[Any]) -> str:
-        if not self._running:
-            self._start_conversion()
+        self._on_convert_click()
         return "break"
+
+    def _on_convert_click(self) -> None:
+        if self._running:
+            self._add_links_to_run()
+        else:
+            self._start_conversion()
 
     # ----------------------------------------------------------- placeholder
     def _refresh_placeholder(self) -> None:
@@ -779,8 +788,6 @@ class MP3App:
 
     # --------------------------------------------------------------- actions
     def _paste_links(self) -> None:
-        if self._running:
-            return
         try:
             clip = self.root.clipboard_get()
         except tk.TclError:
@@ -799,8 +806,6 @@ class MP3App:
         self._flash_status("Link pasted. Press Convert when you're ready.")
 
     def _clear_links(self) -> None:
-        if self._running:
-            return
         self._set_links_text("")
         self.links_text.focus_set()
         self._flash_status("Ready when you are.")
@@ -884,23 +889,21 @@ class MP3App:
         self._running = running
         normal_or_disabled = "disabled" if running else "normal"
 
-        self.links_text.configure(state=normal_or_disabled)
+        # The links box, Paste and Clear stay usable so links can be added mid-run.
+        self.links_text.configure(state="normal")
         self.folder_entry.configure(state=normal_or_disabled)
         self.quality_combo.configure(state="disabled" if running else "readonly")
         self.playlist_check.configure(state=normal_or_disabled)
         self.skip_check.configure(state=normal_or_disabled)
         self.identify_check.configure(state=normal_or_disabled)
 
-        for button in (self.paste_btn, self.clear_btn, self.browse_btn):
-            button.configure(state=normal_or_disabled)
-            if running:
-                button.configure(bg=SOFT_BG, cursor="arrow")
-            else:
-                button.configure(bg=SOFT_BG, cursor="hand2")
+        self.browse_btn.configure(
+            state=normal_or_disabled, bg=SOFT_BG, cursor="arrow" if running else "hand2"
+        )
 
         if running:
             self.convert_btn.configure(
-                text="Converting…", state="disabled", bg=ACCENT_DISABLED, cursor="arrow"
+                text="Add to queue", state="normal", bg=ACCENT, cursor="hand2"
             )
             self.cancel_btn.configure(state="normal", text="Cancel", bg=SOFT_BG, cursor="hand2")
             self.open_btn.configure(state="disabled", cursor="arrow")
@@ -972,6 +975,9 @@ class MP3App:
 
         self._drain_queue()
         self._cancel_event = threading.Event()
+        self._links = LinkQueue(urls)
+        self._run_allow_playlist = allow_playlist
+        self._carryover = []
         self._planned_total = len(urls)
         self._results = []
         self._saved_count = 0
@@ -984,6 +990,7 @@ class MP3App:
             f"{_describe(quality_label)}  •  {output_dir}",
             "info",
         )
+        self._log("To add more links while this runs, paste them in the box and press Add to queue.", "muted")
         self._set_running(True)
         self.progress.configure(value=0)
         self.status_var.set("Starting…")
@@ -991,7 +998,7 @@ class MP3App:
 
         self._worker = threading.Thread(
             target=self._worker_main,
-            args=(urls, options),
+            args=(self._links, options),
             daemon=True,
             name="yt2mp3-worker",
         )
@@ -1004,12 +1011,58 @@ class MP3App:
             except queue.Empty:
                 break
 
-    def _worker_main(self, urls: list[str], options: ConversionOptions) -> None:
-        for index, url in enumerate(urls, start=1):
+    def _add_links_to_run(self) -> None:
+        """Queue links from the box that aren't part of the current run yet."""
+        links = self._links
+        if links is None:
+            return
+        if self._cancel_event.is_set():
+            self._log("Cancelling — new links can't be added to this run.", "warning")
+            return
+        urls, problems = validate_links(self._get_links_text(), allow_playlist=self._run_allow_playlist)
+        if problems:
+            for problem in problems:
+                self._log(f"Link problem  •  {problem}", "error")
+            first = problems[0]
+            if len(problems) > 1:
+                first += f"\n\n(+{len(problems) - 1} more — see the activity log)"
+            messagebox.showwarning("Check your links", first, parent=self.root)
+            return
+        added = links.add(urls)
+        if added is None:
+            # The worker just ran out of links; run these right after it stops.
+            new = [u for u in urls if u not in links and u not in self._carryover]
+            self._carryover.extend(new)
+            if new:
+                self._log(
+                    f"Queued {len(new)} link{'s' if len(new) != 1 else ''}  •  starting right after this run",
+                    "info",
+                )
+            else:
+                self._log("No new links  •  everything in the box is already in this run.", "muted")
+            return
+        if not added:
+            self._log("No new links  •  everything in the box is already in this run.", "muted")
+            return
+        self._planned_total = links.total
+        for url in added:
+            self._log(f"Added to queue  •  {url}", "info")
+        self._log(
+            f"{self._planned_total} link{'s' if self._planned_total != 1 else ''} in this run now.",
+            "muted",
+        )
+
+    def _worker_main(self, links: LinkQueue, options: ConversionOptions) -> None:
+        while True:
             if self._cancel_event.is_set():
+                links.close()
                 break
+            item = links.next()
+            if item is None:
+                break
+            url, index, total = item
             self._queue.put(
-                {"type": "worker_url_start", "index": index, "total": len(urls), "url": url}
+                {"type": "worker_url_start", "index": index, "total": total, "url": url}
             )
             try:
                 result = convert_url(
@@ -1024,7 +1077,7 @@ class MP3App:
                 {
                     "type": "worker_url_done",
                     "index": index,
-                    "total": len(urls),
+                    "total": total,
                     "result": result,
                 }
             )
@@ -1148,6 +1201,15 @@ class MP3App:
             self._finish_run()
 
     def _finish_run(self) -> None:
+        if self._links is not None:
+            self._planned_total = self._links.total
+        self._report_run()
+        carryover, self._carryover = self._carryover, []
+        if carryover and not self._cancel_event.is_set():
+            self._set_links_text("\n".join(carryover) + "\n")
+            self._start_conversion()
+
+    def _report_run(self) -> None:
         was_cancelled = self._cancel_event.is_set()
         self._set_running(False)
 
