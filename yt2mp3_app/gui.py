@@ -15,6 +15,7 @@ from typing import Any
 
 from . import APP_NAME, __version__
 from . import updater
+from .retag import RetagOutcome, UnidentifiedSong, data_dir, retag_song
 from .core import (
     BITRATES,
     DEFAULT_BITRATE,
@@ -97,9 +98,7 @@ def _describe(label: str) -> str:
 
 
 def _settings_file() -> Path:
-    base = os.environ.get("APPDATA")
-    root = Path(base) if base else Path.home() / ".config"
-    return root / "YT2MP3" / "settings.json"
+    return data_dir() / "settings.json"
 
 
 def _load_settings() -> dict[str, Any]:
@@ -147,6 +146,8 @@ class MP3App:
         self._planned_total = 0
         self._results: list[ConversionResult] = []
         self._failed_urls: list[str] = []
+        self._unidentified: list[UnidentifiedSong] = []
+        self._fix_dialog: FixNamesDialog | None = None
         self._files_this_url = 0
         self._saved_count = 0
         self._last_percent_bucket = -1
@@ -523,6 +524,10 @@ class MP3App:
         self.retry_btn = self._soft_button(row, "Retry failed", self._retry_failed)
         self.retry_btn.configure(padx=16, pady=10)
         # Packed only after a run that had failures.
+
+        self.fix_btn = self._soft_button(row, "Fix song names", self._open_fix_dialog)
+        self.fix_btn.configure(padx=16, pady=10)
+        # Packed only after a run that saved songs MusicBrainz didn't know.
 
         self.open_btn = self._soft_button(row, "Open folder", self._open_folder)
         self.open_btn.configure(padx=16, pady=10)
@@ -905,6 +910,7 @@ class MP3App:
             self.cancel_btn.configure(state="normal", text="Cancel", bg=SOFT_BG, cursor="hand2")
             self.open_btn.configure(state="disabled", cursor="arrow")
             self.retry_btn.pack_forget()
+            self.fix_btn.pack_forget()
         else:
             self.convert_btn.configure(
                 text="Convert", state="normal", bg=ACCENT, cursor="hand2"
@@ -974,6 +980,9 @@ class MP3App:
         self._cancel_event = threading.Event()
         self._planned_total = len(urls)
         self._results = []
+        self._unidentified = []
+        if self._fix_dialog is not None:
+            self._fix_dialog.close()
         self._saved_count = 0
         self._files_this_url = 0
 
@@ -1093,8 +1102,9 @@ class MP3App:
                 self.status_var.set("Embedding cover art…")
         elif kind == "identified":
             extra = ", ".join(str(v) for v in (event.get("album"), event.get("year")) if v)
+            label = "Your name" if event.get("manual") else "Identified"
             self._log(
-                f"Identified  •  {event.get('artist')} – {event.get('title')}"
+                f"{label}  •  {event.get('artist')} – {event.get('title')}"
                 + (f"  ({extra})" if extra else ""),
                 "info",
             )
@@ -1122,6 +1132,7 @@ class MP3App:
         elif kind == "worker_url_done":
             result: ConversionResult = event["result"]
             self._results.append(result)
+            self._unidentified.extend(result.unidentified)
             if result.status == "success":
                 if self._files_this_url == 0:
                     # Safety net in case a postprocessor hook didn't report files.
@@ -1152,6 +1163,7 @@ class MP3App:
         self._set_running(False)
 
         self._notify_finished()
+        self._offer_name_fixes(open_now=not was_cancelled)
         ok = sum(1 for r in self._results if r.status in ("success", "skipped"))
         failed = sum(1 for r in self._results if r.status == "error")
         self._failed_urls = [r.url for r in self._results if r.status == "error"]
@@ -1206,6 +1218,38 @@ class MP3App:
             self.status_var.set("Conversion failed — see the activity log for details.")
             self._log("Nothing was converted. Check the error above and try again.", "error")
             self._show_retry()
+
+    # ------------------------------------------------------ fix song names
+    def _offer_name_fixes(self, *, open_now: bool) -> None:
+        songs = [s for s in self._unidentified if s.path.is_file()]
+        self._unidentified = songs
+        if not songs:
+            return
+        count = len(songs)
+        self.fix_btn.configure(text=f"Fix song names ({count})", state="normal", cursor="hand2")
+        self.fix_btn.pack(side="left", padx=(8, 0))
+        self._log(
+            f"{count} song{'s were' if count != 1 else ' was'} not found on MusicBrainz  •  "
+            "press \"Fix song names\" to correct the artist, title and album.",
+            "info",
+        )
+        if open_now:
+            self._open_fix_dialog()
+
+    def _open_fix_dialog(self) -> None:
+        if self._running or not self._unidentified:
+            return
+        if self._fix_dialog is not None and self._fix_dialog.alive:
+            self._fix_dialog.focus()
+            return
+        self._fix_dialog = FixNamesDialog(self, self._unidentified)
+
+    def _on_names_fixed(self, outcomes: list[RetagOutcome]) -> None:
+        for outcome in outcomes:
+            if outcome.error:
+                self._log(f"Not saved  •  {outcome.song.display_name}  •  {outcome.error}", "error")
+            elif outcome.path is not None:
+                self._log(f"Fixed  •  {outcome.path.name}", "success")
 
     def _show_retry(self) -> None:
         if not self._failed_urls:
@@ -1369,6 +1413,12 @@ class MP3App:
             self.update_text.set(f"Downloading version {version}  •  {label}")
         elif kind == "update_downloaded":
             self._install_update(event["path"])
+        elif kind == "names_fixed":
+            outcomes: list[RetagOutcome] = event["outcomes"]
+            self._on_names_fixed(outcomes)
+            dialog = event.get("dialog")
+            if isinstance(dialog, FixNamesDialog):
+                dialog.show_outcomes(outcomes)
         elif kind == "update_failed":
             self._update_busy = False
             self._show_update_bar(f"Update failed: {event.get('error')}", now_text="Try again")
@@ -1464,6 +1514,203 @@ class MP3App:
             except tk.TclError:
                 pass
         self.root.destroy()
+
+
+class FixNamesDialog:
+    """Window listing songs MusicBrainz didn't know, to fix their names."""
+
+    FIELDS = (("artist", "Artist"), ("title", "Title"), ("album", "Album"))
+
+    def __init__(self, app: MP3App, songs: list[UnidentifiedSong]) -> None:
+        self.app = app
+        self.songs = songs
+        self.alive = True
+        self._busy = False
+        win = tk.Toplevel(app.root)
+        self.win = win
+        win.title("Fix song names")
+        win.configure(bg=BG)
+        win.transient(app.root)
+        win.minsize(640, 320)
+        height = min(140 + 118 * len(songs), 620)
+        win.geometry(f"760x{height}")
+        try:
+            icon = resource_path("assets", "app.ico")
+            if icon.is_file():
+                win.iconbitmap(str(icon))
+        except tk.TclError:
+            pass
+        win.protocol("WM_DELETE_WINDOW", self.close)
+        win.bind("<Escape>", lambda _e: self.close())
+
+        count = len(songs)
+        head = tk.Frame(win, bg=BG)
+        head.pack(fill="x", padx=20, pady=(16, 8))
+        tk.Label(
+            head,
+            text=f"{count} song{'s' if count != 1 else ''} not found on MusicBrainz",
+            font=_font(13, "bold"), fg=INK, bg=BG,
+        ).pack(anchor="w")
+        tk.Label(
+            head,
+            text="These were saved with a name taken from the YouTube title. Correct the artist, "
+                 "title and album, then press Save. Rows you leave alone stay as they are.",
+            font=_font(9), fg=MUTED, bg=BG, justify="left", wraplength=700,
+        ).pack(anchor="w", pady=(2, 0))
+
+        # Bottom bar first, so it stays visible when the window is small.
+        bottom = tk.Frame(win, bg=BG)
+        bottom.pack(side="bottom", fill="x", padx=20, pady=(8, 16))
+        self.rename_var = tk.BooleanVar(value=True)
+        tk.Checkbutton(
+            bottom, text="Rename the files to \"Artist - Title\"", variable=self.rename_var,
+            font=_font(9), fg=INK, bg=BG, activebackground=BG, selectcolor=CARD,
+            highlightthickness=0, bd=0,
+        ).pack(side="left")
+        self.close_btn = app._soft_button(bottom, "Close", self.close)
+        self.close_btn.configure(padx=16, pady=8)
+        self.close_btn.pack(side="right")
+        self.save_btn = tk.Button(
+            bottom, text="Save", command=self.save, font=_font(10, "bold"), fg="#ffffff", bg=ACCENT,
+            activeforeground="#ffffff", activebackground=ACCENT_HOVER, disabledforeground="#ffffff",
+            relief="flat", bd=0, highlightthickness=0, padx=22, pady=8, cursor="hand2",
+        )
+        self.save_btn.pack(side="right", padx=(0, 8))
+        app._bind_hover(self.save_btn, ACCENT, ACCENT_HOVER)
+
+        # Scrollable list of songs.
+        body = tk.Frame(win, bg=BG)
+        body.pack(fill="both", expand=True, padx=(20, 8))
+        canvas = tk.Canvas(body, bg=BG, highlightthickness=0, bd=0)
+        scrollbar = ttk.Scrollbar(body, orient="vertical", command=canvas.yview)
+        canvas.configure(yscrollcommand=scrollbar.set)
+        scrollbar.pack(side="right", fill="y")
+        canvas.pack(side="left", fill="both", expand=True)
+        rows = tk.Frame(canvas, bg=BG)
+        window_id = canvas.create_window((0, 0), window=rows, anchor="nw")
+        rows.bind("<Configure>", lambda _e: canvas.configure(scrollregion=canvas.bbox("all")))
+        canvas.bind("<Configure>", lambda e: canvas.itemconfigure(window_id, width=e.width - 4))
+
+        def on_wheel(event: tk.Event[Any]) -> None:
+            if canvas.yview() != (0.0, 1.0):
+                canvas.yview_scroll(int(-event.delta / 120) or (-1 if event.delta > 0 else 1), "units")
+
+        win.bind("<MouseWheel>", on_wheel)
+        win.bind("<Button-4>", lambda _e: canvas.yview_scroll(-1, "units"))
+        win.bind("<Button-5>", lambda _e: canvas.yview_scroll(1, "units"))
+
+        self.vars: list[dict[str, tk.StringVar]] = []
+        self.status: list[tk.Label] = []
+        self.file_labels: list[tk.Label] = []
+        first_entry: tk.Entry | None = None
+        for song in songs:
+            card = tk.Frame(rows, bg=CARD, highlightbackground=BORDER, highlightcolor=BORDER, highlightthickness=1)
+            card.pack(fill="x", pady=(0, 8))
+            inner = tk.Frame(card, bg=CARD)
+            inner.pack(fill="x", padx=12, pady=10)
+            for col in (1, 3, 5):
+                inner.grid_columnconfigure(col, weight=1)
+            file_label = tk.Label(inner, text=song.path.name, font=_font(9, "bold"), fg=INK, bg=CARD, anchor="w")
+            file_label.grid(row=0, column=0, columnspan=5, sticky="w")
+            status = tk.Label(inner, text="", font=_font(9, "bold"), fg=MUTED, bg=CARD, anchor="e")
+            status.grid(row=0, column=5, sticky="e")
+            tk.Label(
+                inner, text=f"YouTube: {song.youtube_title}", font=_font(8), fg=MUTED, bg=CARD, anchor="w",
+            ).grid(row=1, column=0, columnspan=6, sticky="w", pady=(0, 6))
+            values = {
+                "artist": tk.StringVar(value=song.artist or ""),
+                "title": tk.StringVar(value=song.title),
+                "album": tk.StringVar(value=song.album or ""),
+            }
+            for i, (key, label) in enumerate(self.FIELDS):
+                tk.Label(inner, text=label, font=_font(9), fg=MUTED, bg=CARD).grid(
+                    row=2, column=i * 2, sticky="w", padx=(0 if i == 0 else 10, 6)
+                )
+                entry = tk.Entry(
+                    inner, textvariable=values[key], font=_font(10), bg=INPUT_BG, fg=INK,
+                    insertbackground=INK, selectbackground="#fecdd3", selectforeground=INK,
+                    relief="flat", bd=0, highlightthickness=1, highlightbackground=BORDER,
+                    highlightcolor=ACCENT, width=14,
+                )
+                entry.grid(row=2, column=i * 2 + 1, sticky="ew", ipady=4)
+                entry.bind("<Return>", lambda _e: self.save())
+                app._install_edit_support(entry)
+                if first_entry is None:
+                    first_entry = entry
+            self.vars.append(values)
+            self.status.append(status)
+            self.file_labels.append(file_label)
+        if first_entry is not None:
+            first_entry.focus_set()
+            first_entry.select_range(0, "end")
+
+    def focus(self) -> None:
+        self.win.deiconify()
+        self.win.lift()
+        self.win.focus_force()
+
+    def close(self) -> None:
+        if self._busy:
+            return
+        self.alive = False
+        try:
+            self.win.destroy()
+        except tk.TclError:
+            pass
+
+    def _changes(self) -> list[tuple[int, str, str, str]]:
+        changes = []
+        for index, (song, values) in enumerate(zip(self.songs, self.vars)):
+            artist, title, album = (" ".join(values[k].get().split()) for k in ("artist", "title", "album"))
+            if (artist, title, album) != (song.artist or "", song.title, song.album or ""):
+                changes.append((index, artist, title, album))
+        return changes
+
+    def save(self) -> None:
+        if self._busy:
+            return
+        changes = self._changes()
+        if not changes:
+            self.close()
+            return
+        for index, _artist, title, _album in changes:
+            if not title:
+                self.status[index].configure(text="Title can't be empty", fg=ACCENT)
+                return
+        self._busy = True
+        self.save_btn.configure(text="Saving…", state="disabled", bg=ACCENT_DISABLED, cursor="arrow")
+        self.close_btn.configure(state="disabled")
+        for index, *_ in changes:
+            self.status[index].configure(text="Saving…", fg=MUTED)
+        rename = bool(self.rename_var.get())
+        jobs = [(self.songs[i], artist, title, album) for i, artist, title, album in changes]
+        ui_queue = self.app._ui_queue
+
+        def work() -> None:
+            outcomes = [
+                retag_song(song, title=title, artist=artist, album=album, rename=rename)
+                for song, artist, title, album in jobs
+            ]
+            ui_queue.put({"type": "names_fixed", "outcomes": outcomes, "dialog": self})
+
+        threading.Thread(target=work, daemon=True, name="yt2mp3-retag").start()
+
+    def show_outcomes(self, outcomes: list[RetagOutcome]) -> None:
+        self._busy = False
+        if not self.alive:
+            return
+        try:
+            self.save_btn.configure(text="Save", state="normal", bg=ACCENT, cursor="hand2")
+            self.close_btn.configure(state="normal")
+            for outcome in outcomes:
+                index = self.songs.index(outcome.song)
+                self.file_labels[index].configure(text=outcome.song.path.name)
+                if outcome.error:
+                    self.status[index].configure(text=_shorten(outcome.error, 60), fg=ACCENT)
+                else:
+                    self.status[index].configure(text="Saved ✓", fg="#047857")
+        except tk.TclError:
+            pass
 
 
 def _enable_dpi_awareness() -> None:

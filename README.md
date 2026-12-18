@@ -49,6 +49,7 @@ There's also [`yt2mp3-cli.exe`](https://github.com/Elad-Shadman/yt-to-mp3/releas
 ### Desktop app features
 
 - **Real song names and tags.** The YouTube title is looked up on [MusicBrainz](https://musicbrainz.org), a free music database. "Rick Astley - Never Gonna Give You Up (Official Video) (4K Remaster)" is saved as `Rick Astley - Never Gonna Give You Up.mp3`, with album *Whenever You Need Somebody*, year 1987 and the real album cover. A match is used only when the song name and artist clearly agree, and remixes or live versions are never mixed up with the original. If nothing is found, or MusicBrainz is busy, the song is saved with a cleaned-up YouTube title. You can turn this off with the last checkbox.
+- **Fix names it couldn't find.** When a run ends, songs MusicBrainz didn't know are listed in a "Fix song names" window. Type the right artist, title and album, press Save, and the tags are rewritten (audio and cover untouched) and the file is renamed to `Artist - Title`. The app remembers your fix, so downloading the same video again uses your name and "skip existing" still finds the file.
 - **MP3 or WAV.** WAV is uncompressed 16-bit PCM, about 10 MB per minute. Title and artist tags are kept, but WAV files can't hold cover art.
 - **Skip songs already in the folder.** This is on by default, so running a playlist again only downloads new videos.
 - **Retry failed.** After a run with errors, this button puts only the failed links back in the box and runs them again.
@@ -115,6 +116,7 @@ Project layout:
 - `yt2mp3_app/gui.py`: the Tkinter desktop app.
 - `yt2mp3_app/cli.py`: the command-line interface.
 - `yt2mp3_app/identify.py`: title cleanup and the MusicBrainz lookup.
+- `yt2mp3_app/retag.py`: fixing the tags and file name of songs that weren't found.
 - `yt2mp3_app/updater.py`: update check and self-update. It checks the download against the release's `SHA256SUMS.txt`, then swaps the exe and restarts. Each release must include `YT-to-MP3.exe` and `SHA256SUMS.txt`.
 - `vendor/qjs.exe`: the QuickJS runtime that yt-dlp uses to solve YouTube's player challenges.
 

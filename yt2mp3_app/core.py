@@ -13,6 +13,8 @@ from pathlib import Path
 from typing import Any, Callable, Iterable
 from urllib.parse import parse_qs, unquote, urlparse, urlunparse
 
+from .retag import UnidentifiedSong, load_corrections
+
 BITRATES = (128, 192, 256, 320)
 DEFAULT_BITRATE = 192
 AUDIO_FORMATS = ("mp3", "wav")
@@ -91,6 +93,8 @@ class ConversionResult:
     skipped: list[Path] = field(default_factory=list)
     error: str | None = None
     issues: list[str] = field(default_factory=list)
+    # Saved files whose song wasn't found on MusicBrainz (see retag.py).
+    unidentified: list[UnidentifiedSong] = field(default_factory=list)
 
 
 def default_output_dir() -> Path:
@@ -379,6 +383,10 @@ def _make_callback_pp() -> type:
     return CallbackPP
 
 
+def _video_key(info: dict[str, Any]) -> str:
+    return str(info.get("id") or info.get("webpage_url") or "")
+
+
 def _CallbackPP(downloader: Any, callback: Callable[[dict[str, Any]], None]) -> Any:
     return _make_callback_pp()(downloader, callback)
 
@@ -551,6 +559,10 @@ def convert_url(
                     absolute = str(candidate.resolve())
                     if absolute not in files:
                         files.append(absolute)
+                        pending = not_found.pop(_video_key(info), None)
+                        if pending is not None:
+                            pending.path = Path(absolute)
+                            unidentified.append(pending)
                         emit(
                             "file_done",
                             path=absolute,
@@ -560,17 +572,39 @@ def convert_url(
 
     identified: dict[str, dict[str, Any]] = {}
     lookup_state = {"warned": False}
+    not_found: dict[str, UnidentifiedSong] = {}  # by video, until its file is saved
+    unidentified: list[UnidentifiedSong] = []
+    corrections = load_corrections() if options.identify_songs else {}
 
     def identify_song(info: dict[str, Any]) -> None:
         """Fill in the real song name, tags and album cover before download."""
         from .identify import LookupUnavailable, cover_exists, identify, parse_title
 
-        video_id = str(info.get("id") or info.get("webpage_url") or "")
+        video_id = _video_key(info)
         if video_id in identified:
             info.update(identified[video_id])
             return
         raw_title = str(info.get("title") or "")
         uploader = info.get("artist") or info.get("uploader") or info.get("channel")
+
+        fixed = corrections.get(str(info.get("id") or ""))
+        if fixed:
+            # The user corrected this video's name earlier: reuse it as is.
+            updates = {
+                "meta_genre": "",
+                "meta_description": "",
+                "meta_synopsis": "",
+                "track": fixed.get("title"),
+                "artist": fixed.get("artist") or "",
+                "album": fixed.get("album") or None,
+                "yt2mp3_name": fixed.get("name") or fixed.get("title"),
+            }
+            emit("identified", title=fixed.get("title"), artist=fixed.get("artist"),
+                 album=fixed.get("album"), year=None, cover=False, manual=True)
+            identified[video_id] = updates
+            info.update(updates)
+            return
+
         duration = info.get("duration")
         match = None
         reachable = True
@@ -632,6 +666,14 @@ def convert_url(
                 }
             )
             emit("not_identified", name=guess.display_name, reachable=reachable)
+            not_found[video_id] = UnidentifiedSong(
+                path=Path(),
+                video_id=str(info.get("id") or ""),
+                title=str(updates["track"]),
+                artist=str(updates["artist"]) if updates["artist"] else None,
+                youtube_title=raw_title,
+                playlist_index=info.get("playlist_index") if kind == "playlist" else None,
+            )
         identified[video_id] = updates
         info.update(updates)
 
@@ -715,6 +757,7 @@ def convert_url(
 
     cancelled = cancel_event is not None and cancel_event.is_set()
     final_files = [Path(path) for path in files if Path(path).is_file() and Path(path).stat().st_size > 0]
+    unidentified = [song for song in unidentified if song.path in final_files]
 
     if cancelled or error_from_exception or not final_files:
         # Remove downloaded sources, cover images, and .part files left behind
@@ -750,6 +793,7 @@ def convert_url(
             files=final_files,
             skipped=skipped,
             issues=list(logger.errors),
+            unidentified=unidentified,
         )
 
     if final_files:
@@ -762,6 +806,7 @@ def convert_url(
             files=final_files,
             skipped=skipped,
             issues=issues,
+            unidentified=unidentified,
         )
 
     if skipped and not error_from_exception and not logger.errors:
