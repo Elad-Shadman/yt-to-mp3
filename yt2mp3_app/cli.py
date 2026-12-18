@@ -187,7 +187,8 @@ def run_cli(
                 write(f"  Converting to {fmt}{detail}...")
         elif kind == "identified":
             extra = ", ".join(str(v) for v in (event.get("album"), event.get("year")) if v)
-            write(f"  Identified: {event.get('artist')} - {event.get('title')}" + (f" ({extra})" if extra else ""))
+            label = "Using your corrected name" if event.get("manual") else "Identified"
+            write(f"  {label}: {event.get('artist')} - {event.get('title')}" + (f" ({extra})" if extra else ""))
         elif kind == "not_identified":
             reason = "Not found on MusicBrainz" if event.get("reachable", True) else "Lookup skipped"
             write(f"  {reason}, saving as: {event.get('name')}")
