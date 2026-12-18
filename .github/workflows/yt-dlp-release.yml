@@ -1,0 +1,210 @@
+name: Release on new yt-dlp
+
+# YouTube changes often break older yt-dlp versions. This workflow checks PyPI
+# once a day; when a newer yt-dlp is out it updates the lockfiles, bumps the
+# app's patch version, runs the tests, builds the Windows exes (as build.ps1
+# does) and publishes a GitHub release. The app's built-in updater
+# (yt2mp3_app/updater.py) then offers it to users.
+#
+# Nothing is pushed until the tests and the build have passed.
+
+on:
+  schedule:
+    - cron: "17 5 * * *"  # daily, 05:17 UTC
+  workflow_dispatch:
+    inputs:
+      force:
+        description: "Release even if yt-dlp is already up to date (to test the pipeline)"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: yt-dlp-release
+  cancel-in-progress: false
+
+jobs:
+  prepare:
+    name: Check for a new yt-dlp
+    runs-on: ubuntu-latest
+    outputs:
+      release: ${{ steps.check.outputs.release }}
+      base_sha: ${{ steps.check.outputs.base_sha }}
+      old_ytdlp: ${{ steps.check.outputs.old_ytdlp }}
+      new_ytdlp: ${{ steps.lock.outputs.new_ytdlp }}
+      version: ${{ steps.bump.outputs.version }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: main
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.13"
+
+      - name: Compare locked yt-dlp with PyPI
+        id: check
+        env:
+          FORCE: ${{ inputs.force }}
+        run: |
+          locked=$(python tools/release_tools.py locked-version yt-dlp)
+          latest=$(python tools/release_tools.py latest-version yt-dlp)
+          echo "Locked: $locked, latest on PyPI: $latest"
+          echo "old_ytdlp=$locked" >> "$GITHUB_OUTPUT"
+          echo "base_sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+          if [ "$(python tools/release_tools.py is-newer "$latest" "$locked")" = "true" ] || [ "$FORCE" = "true" ]; then
+            echo "release=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "release=false" >> "$GITHUB_OUTPUT"
+            echo "yt-dlp $locked is current. Nothing to do." >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Update lockfiles
+        id: lock
+        if: steps.check.outputs.release == 'true'
+        run: |
+          python -m pip install --disable-pip-version-check uv
+          # Same commands as the lockfile headers, upgrading only yt-dlp and its JS helper.
+          uv pip compile requirements.txt --generate-hashes --universal --python-version 3.11 \
+            --upgrade-package yt-dlp --upgrade-package yt-dlp-ejs -o requirements.lock
+          uv pip compile requirements-build.txt --generate-hashes --universal --python-version 3.11 \
+            --upgrade-package yt-dlp --upgrade-package yt-dlp-ejs -o requirements-build.lock
+          echo "new_ytdlp=$(python tools/release_tools.py locked-version yt-dlp)" >> "$GITHUB_OUTPUT"
+          git diff --stat
+
+      - name: Bump app version
+        id: bump
+        if: steps.check.outputs.release == 'true'
+        run: echo "version=$(python tools/release_tools.py bump-patch)" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/upload-artifact@v7
+        if: steps.check.outputs.release == 'true'
+        with:
+          name: release-changes
+          path: |
+            requirements.lock
+            requirements-build.lock
+            yt2mp3_app/__init__.py
+            version_info.txt
+          if-no-files-found: error
+
+  build:
+    name: Test and build (Windows)
+    needs: prepare
+    if: needs.prepare.outputs.release == 'true'
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ needs.prepare.outputs.base_sha }}
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: release-changes
+          path: .
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.13"
+
+      - name: Install locked build dependencies
+        run: |
+          python -m venv .venv
+          .venv\Scripts\python.exe -m pip install --disable-pip-version-check --require-hashes -r requirements-build.lock
+          .venv\Scripts\python.exe -c "import yt_dlp, yt2mp3_app; print('yt-dlp', yt_dlp.version.__version__, '/ app', yt2mp3_app.__version__)"
+
+      - name: Run unit tests
+        run: .venv\Scripts\python.exe -m unittest discover -s tests -v
+
+      - name: Build exes
+        shell: pwsh
+        run: ./build.ps1
+
+      - name: Check the built CLI reports the new version
+        shell: pwsh
+        env:
+          EXPECTED: ${{ needs.prepare.outputs.version }}
+        run: |
+          $out = (& "dist\yt2mp3-cli.exe" --version) | Out-String
+          Write-Host $out
+          if ($out -notmatch [regex]::Escape($env:EXPECTED)) { throw "CLI reports '$out', expected $env:EXPECTED" }
+
+      - name: Collect release files
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force release | Out-Null
+          Copy-Item -LiteralPath "dist\YT to MP3.exe" -Destination "release\YT-to-MP3.exe"
+          Copy-Item -LiteralPath "dist\yt2mp3-cli.exe" -Destination "release\yt2mp3-cli.exe"
+          .venv\Scripts\python.exe tools\release_tools.py sha256sums release\YT-to-MP3.exe release\yt2mp3-cli.exe |
+            Set-Content -Encoding ascii release\SHA256SUMS.txt
+          Get-Content release\SHA256SUMS.txt
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: release-files
+          path: release/
+          if-no-files-found: error
+
+  publish:
+    name: Commit, tag and publish release
+    needs: [prepare, build]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      VERSION: ${{ needs.prepare.outputs.version }}
+      OLD_YTDLP: ${{ needs.prepare.outputs.old_ytdlp }}
+      NEW_YTDLP: ${{ needs.prepare.outputs.new_ytdlp }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ needs.prepare.outputs.base_sha }}
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: release-changes
+          path: .
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: release-files
+          path: release
+
+      - name: Commit and tag
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add requirements.lock requirements-build.lock yt2mp3_app/__init__.py version_info.txt
+          git commit -m "Update yt-dlp to $NEW_YTDLP (v$VERSION)"
+          git tag "v$VERSION"
+          # Fails (and publishes nothing) if main moved since the check; the next run retries.
+          git push origin HEAD:main "v$VERSION"
+
+      - name: Publish release
+        run: |
+          if [ "$OLD_YTDLP" = "$NEW_YTDLP" ]; then
+            change="Rebuilt with yt-dlp $NEW_YTDLP."
+          else
+            change="Updated the YouTube downloader (yt-dlp) from $OLD_YTDLP to $NEW_YTDLP, so downloads keep working after YouTube changes. See the [yt-dlp changelog](https://github.com/yt-dlp/yt-dlp/releases)."
+          fi
+          cat > notes.md <<EOF
+          ## Download
+
+          **[YT-to-MP3.exe](https://github.com/${GITHUB_REPOSITORY}/releases/download/v${VERSION}/YT-to-MP3.exe)** is the desktop app. Download it and double-click it. Nothing else needs to be installed.
+
+          If Windows shows **"Windows protected your PC"**, click **More info**, then **Run anyway**. This appears because the app is new and isn't code-signed.
+
+          \`yt2mp3-cli.exe\` is the optional command-line version.
+
+          ## What's new in ${VERSION}
+
+          ${change}
+
+          This release was built automatically.
+          EOF
+          gh release create "v$VERSION" \
+            release/YT-to-MP3.exe release/yt2mp3-cli.exe release/SHA256SUMS.txt \
+            --title "YT to MP3 $VERSION" --notes-file notes.md --latest --verify-tag

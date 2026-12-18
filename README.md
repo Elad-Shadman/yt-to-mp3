@@ -109,6 +109,15 @@ This needs Python 3.11 or newer (the current yt-dlp requires it). Double-click `
 
 `.github/workflows/ci.yml` runs the unit tests on every push to `main` and on every pull request, on Windows and Ubuntu with Python 3.11 and 3.13. The tests need no network access and don't download anything from YouTube.
 
+`.github/workflows/yt-dlp-release.yml` keeps the released app working when YouTube changes. Once a day (05:17 UTC) it checks PyPI for a newer yt-dlp. When there is one, it:
+
+1. regenerates both lockfiles, upgrading only `yt-dlp` and `yt-dlp-ejs`,
+2. bumps the patch version (for example 1.3.0 to 1.3.1) in `yt2mp3_app/__init__.py` and `version_info.txt`,
+3. runs the tests and `build.ps1` on Windows and checks that the built CLI reports the new version,
+4. commits to `main`, tags `vX.Y.Z` and publishes a release with `YT-to-MP3.exe`, `yt2mp3-cli.exe` and `SHA256SUMS.txt`, which the app's updater then offers to users.
+
+Nothing is pushed unless the tests and the build pass. If `main` changed while the workflow ran, the push fails and the next day's run tries again. To run it by hand, open **Actions > Release on new yt-dlp > Run workflow**; tick **force** to publish a release even when yt-dlp is already current. The helper commands it uses are in `tools/release_tools.py`.
+
 Project layout:
 
 - `yt2mp3_app/core.py`: URL validation and the yt-dlp/FFmpeg conversion pipeline. It reports progress through events.
